@@ -1,0 +1,186 @@
+package com.example.pulse
+
+import android.Manifest
+import android.content.ContentUris
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.URL
+import java.net.URLEncoder
+
+// Get a FREE key at https://devportal.jamendo.com and paste it between the quotes:
+const val JAMENDO_CLIENT_ID = "PASTE_YOUR_KEY_HERE"
+
+data class Track(val title: String, val artist: String, val uri: String)
+
+val Purple = Color(0xFF8B5CF6)
+val Blue = Color(0xFF3B82F6)
+val Bg = Color(0xFF0E0B1F)
+val Card = Color(0xFF1A1533)
+
+class MainActivity : ComponentActivity() {
+    private lateinit var player: ExoPlayer
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        player = ExoPlayer.Builder(this).build()
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Bg, surface = Card)) {
+                App(player)
+            }
+        }
+    }
+    override fun onDestroy() { player.release(); super.onDestroy() }
+}
+
+fun loadLocal(ctx: android.content.Context): List<Track> {
+    val out = mutableListOf<Track>()
+    val cols = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST)
+    ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols,
+        "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, "${MediaStore.Audio.Media.TITLE} ASC")?.use { c ->
+        while (c.moveToNext()) {
+            val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
+            out.add(Track(c.getString(1) ?: "Unknown", c.getString(2) ?: "Unknown artist", uri.toString()))
+        }
+    }
+    return out
+}
+
+suspend fun searchOnline(q: String): List<Track> = withContext(Dispatchers.IO) {
+    val search = if (q.isBlank()) "&order=popularity_week" else "&search=" + URLEncoder.encode(q, "UTF-8")
+    val url = "https://api.jamendo.com/v3.0/tracks/?client_id=$JAMENDO_CLIENT_ID&format=json&limit=40$search"
+    val arr = JSONObject(URL(url).readText()).getJSONArray("results")
+    (0 until arr.length()).map { arr.getJSONObject(it) }
+        .map { Track(it.getString("name"), it.getString("artist_name"), it.getString("audio")) }
+}
+
+@Composable
+fun App(player: ExoPlayer) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var tab by remember { mutableStateOf(0) }
+    var local by remember { mutableStateOf(listOf<Track>()) }
+    var online by remember { mutableStateOf(listOf<Track>()) }
+    var query by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("Nothing playing") }
+    var artist by remember { mutableStateOf("") }
+    var playing by remember { mutableStateOf(false) }
+    var pos by remember { mutableStateOf(0f) }
+    var dur by remember { mutableStateOf(1f) }
+
+    val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) local = loadLocal(ctx) else error = "Allow music access to see songs on your phone."
+    }
+    LaunchedEffect(Unit) { launcher.launch(perm) }
+    LaunchedEffect(tab, query) {
+        if (tab == 1) {
+            delay(500); error = ""
+            try { online = searchOnline(query) } catch (e: Exception) {
+                error = "Online search failed. Check internet and your Jamendo key."
+            }
+        }
+    }
+    DisposableEffect(player) {
+        val l = object : Player.Listener {
+            override fun onEvents(p: Player, e: Player.Events) {
+                playing = p.isPlaying
+                title = p.mediaMetadata.title?.toString() ?: "Nothing playing"
+                artist = p.mediaMetadata.artist?.toString() ?: ""
+                dur = p.duration.coerceAtLeast(1L).toFloat()
+            }
+        }
+        player.addListener(l); onDispose { player.removeListener(l) }
+    }
+    LaunchedEffect(Unit) { while (true) { pos = player.currentPosition.toFloat(); delay(500) } }
+
+    fun play(list: List<Track>, i: Int) {
+        player.setMediaItems(list.map {
+            MediaItem.Builder().setUri(it.uri).setMediaMetadata(
+                MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).build()).build()
+        }, i, 0)
+        player.prepare(); player.play()
+    }
+
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF241B4A), Bg))).statusBarsPadding()) {
+        Text("Pulse", style = MaterialTheme.typography.headlineLarge, color = Color.White,
+            modifier = Modifier.padding(20.dp, 16.dp, 20.dp, 4.dp))
+        Text("No ads. Just music.", color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp))
+        TabRow(selectedTabIndex = tab, containerColor = Color.Transparent, contentColor = Purple) {
+            Tab(tab == 0, { tab = 0 }, text = { Text("This phone") })
+            Tab(tab == 1, { tab = 1 }, text = { Text("Online") })
+        }
+        if (tab == 1) OutlinedTextField(query, { query = it }, singleLine = true,
+            placeholder = { Text("Search songs or artists") },
+            leadingIcon = { Icon(Icons.Default.Search, null) },
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().padding(16.dp, 12.dp))
+        if (error.isNotEmpty()) Text(error, color = Color(0xFFFF8A80), modifier = Modifier.padding(16.dp))
+        val list = if (tab == 0) local else online
+        if (tab == 0 && local.isEmpty() && error.isEmpty())
+            Text("No songs found on this phone yet.", color = Color.Gray, modifier = Modifier.padding(16.dp))
+        LazyColumn(Modifier.weight(1f)) {
+            itemsIndexed(list) { i, t ->
+                Row(Modifier.fillMaxWidth().clickable { play(list, i) }.padding(16.dp, 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))
+                        .background(Brush.linearGradient(listOf(Purple, Blue))), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.MusicNote, null, tint = Color.White)
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(t.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(t.artist, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp, 20.dp, 0.dp, 0.dp))
+            .background(Card).navigationBarsPadding().padding(16.dp, 12.dp)) {
+            Text(title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleMedium)
+            Text(artist, color = Color.Gray, maxLines = 1, style = MaterialTheme.typography.bodySmall)
+            Slider(pos.coerceAtMost(dur), { player.seekTo(it.toLong()) }, valueRange = 0f..dur,
+                colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ player.seekToPreviousMediaItem() }) { Icon(Icons.Default.SkipPrevious, null, tint = Color.White) }
+                FilledIconButton({ if (playing) player.pause() else player.play() },
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Purple),
+                    modifier = Modifier.size(56.dp)) {
+                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White)
+                }
+                IconButton({ player.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, null, tint = Color.White) }
+            }
+        }
+    }
+}
