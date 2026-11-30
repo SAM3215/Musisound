@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music Player</title>
+<style>
+  :root { --bg:#faf8ff; --card:#fff; --text:#1d1b2e; --muted:#6b6880; --accent:#5b3df5; --line:#e6e2f5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14121f; --card:#1e1b2e; --text:#f1eefc; --muted:#a29fb8; --accent:#8b74ff; --line:#2e2a44; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width:640px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.4rem; margin:0 0 12px; }
+  .search { display:flex; gap:8px; }
+  input { flex:1; padding:12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--text); font-size:1rem; }
+  button { padding:12px 16px; border:0; border-radius:10px; background:var(--accent); color:#fff; font-size:1rem; }
+  #playerBox { margin:16px 0; border-radius:12px; overflow:hidden; background:#000; aspect-ratio:16/9; }
+  #playerBox iframe { width:100%; height:100%; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:flex; align-items:center; gap:12px; padding:10px; margin-bottom:8px; background:var(--card); border:1px solid var(--line); border-radius:12px; cursor:pointer; }
+  li.active { border-color:var(--accent); }
+  li img { width:80px; height:45px; border-radius:6px; object-fit:cover; }
+  .t { font-weight:600; font-size:.9rem; }
+  .a { color:var(--muted); font-size:.8rem; }
+  .msg { text-align:center; color:var(--muted); padding:16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Music Player</h1>
+  <div class="search">
+    <input id="q" type="search" placeholder="Koi bhi gaana ya artist likho">
+    <button id="go">Search</button>
+  </div>
+  <div id="playerBox"><div id="yt"></div></div>
+  <div id="msg" class="msg">Gaana search karo aur tap karke suno.</div>
+  <ul id="list"></ul>
+</div>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+  const YT_API_KEY = "YAHAN_APNI_API_KEY_DAALO";
+  const q = document.getElementById("q");
+  const list = document.getElementById("list");
+  const msg = document.getElementById("msg");
+  let ytPlayer, tracks = [], current = -1, pendingId = null;
+
+  function onYouTubeIframeAPIReady() {
+    ytPlayer = new YT.Player("yt", {
+      width: "100%", height: "100%",
+      playerVars: { playsinline: 1 },
+      events: {
+        onReady: () => { if (pendingId) ytPlayer.loadVideoById(pendingId); },
+        onStateChange: (e) => {
+          if (e.data === YT.PlayerState.ENDED && current + 1 < tracks.length) playTrack(current + 1);
+        }
+      }
+    });
+  }
+
+  async function search() {
+    const term = q.value.trim();
+    if (!term) return;
+    if (YT_API_KEY.startsWith("YAHAN")) { msg.textContent = "Pehle code mein YT_API_KEY daalo."; return; }
+    msg.textContent = "Dhundh rahe hain...";
+    list.innerHTML = "";
+    try {
+      const url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=15&q=" + encodeURIComponent(term) + "&key=" + YT_API_KEY;
+      const res = await fetch(url);
+      const json = await res.json();
+      if (json.error) { msg.textContent = "API error: " + json.error.message; return; }
+      tracks = json.items || [];
+      render();
+    } catch (e) { msg.textContent = "Internet ki problem hai. Dobara try karo."; }
+  }
+
+  function decode(s) { const d = document.createElement("textarea"); d.innerHTML = s; return d.value; }
+
+  function render() {
+    list.innerHTML = "";
+    msg.textContent = tracks.length ? "" : "Kuch nahi mila. Doosra naam try karo.";
+    tracks.forEach((t, i) => {
+      const li = document.createElement("li");
+      if (i === current) li.classList.add("active");
+      const img = document.createElement("img");
+      img.src = t.snippet.thumbnails.default.url;
+      const box = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "t";
+      title.textContent = decode(t.snippet.title);
+      const ch = document.createElement("div");
+      ch.className = "a";
+      ch.textContent = decode(t.snippet.channelTitle);
+      box.append(title, ch);
+      li.append(img, box);
+      li.onclick = () => playTrack(i);
+      list.appendChild(li);
+    });
+  }
+
+  function playTrack(i) {
+    current = i;
+    const id = tracks[i].id.videoId;
+    if (ytPlayer && ytPlayer.loadVideoById) ytPlayer.loadVideoById(id);
+    else pendingId = id;
+    render();
+  }
+
+  document.getElementById("go").onclick = search;
+  q.addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
+</script>
+</body>
+</html>
